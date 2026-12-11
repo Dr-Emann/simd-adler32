@@ -53,7 +53,7 @@
 //!
 //! | impl | arch             | feature                      |
 //! | ---- | ---------------- | ---------------------------- |
-//! | ✅   | `x86`, `x86_64`  | avx512 (Ice Lake class)      |
+//! | ✅   | `x86`, `x86_64`  | avx512 + vnni (Ice Lake)     |
 //! | ✅   | `x86`, `x86_64`  | avx2                         |
 //! | ✅   | `x86`, `x86_64`  | sse4.2                       |
 //! | ✅   | `x86`, `x86_64`  | sse2                         |
@@ -63,7 +63,8 @@
 //!
 //! A single implementation, generic over [`fearless_simd::Simd`], is compiled for each of
 //! these. It processes one native vector per step (16 bytes on 128-bit levels, 32 on AVX2,
-//! 64 on AVX-512).
+//! 64 on AVX-512). On AVX-512, the hot loop is a small safe kernel using the VNNI
+//! `vpdpbusd` instruction instead.
 //!
 //! **MSRV** `1.89.0`
 //!

@@ -49,7 +49,7 @@ println!("{}", hash);
 
 | impl | arch             | feature                      |
 | ---- | ---------------- | ---------------------------- |
-| ✅   | `x86`, `x86_64`  | avx512 (Ice Lake class)      |
+| ✅   | `x86`, `x86_64`  | avx512 + vnni (Ice Lake)     |
 | ✅   | `x86`, `x86_64`  | avx2                         |
 | ✅   | `x86`, `x86_64`  | sse4.2                       |
 | ✅   | `x86`, `x86_64`  | sse2                         |
@@ -57,7 +57,8 @@ println!("{}", hash);
 | ✅   | `wasm32`         | simd128 (compile time only)  |
 |      | `arm`            | scalar                       |
 
-A single implementation, generic over `fearless_simd::Simd`, is compiled for each of these.
+A single implementation, generic over `fearless_simd::Simd`, is compiled for each of these. On
+AVX-512, the hot loop is a small safe kernel using the VNNI `vpdpbusd` instruction instead.
 
 **MSRV** `1.89.0`
 

@@ -15,7 +15,8 @@
 - **simd**: replace the six hand-written `unsafe` SIMD backends with one safe implementation,
   generic over [fearless_simd](https://crates.io/crates/fearless_simd), with runtime dispatch
   across SSE2, SSE4.2, AVX2, AVX-512, NEON (aarch64) and wasm simd128
-- **avx512**: available on stable Rust; no longer requires the `nightly` feature
+- **avx512**: available on stable Rust; no longer requires the `nightly` feature, and uses
+  AVX-512 VNNI (`vpdpbusd`) for its hot loop
 - **safety**: the crate is now `#![forbid(unsafe_code)]`
 - **features**: `nightly` and `const-generics` are deprecated no-ops
 

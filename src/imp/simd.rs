@@ -17,6 +17,9 @@
 //! `u16` lanes for a group of `GROUP` blocks, then flushed into `u32` accumulators. This lowers
 //! to a handful of cheap instructions on every backend (SSE2 included), and the multiplications
 //! by the column positions happen once per chunk.
+//!
+//! On the AVX-512 level, a kernel using the VNNI `vpdpbusd` instruction (multiply bytes by
+//! their positions and sum them, in one instruction) replaces the generic hot loop.
 use fearless_simd::prelude::*;
 use fearless_simd_macros::simd;
 
@@ -50,7 +53,9 @@ const fn block_size<S: Simd>() -> usize {
 }
 
 /// Bytes per chunk: the most whole blocks that keep the `u32` accumulators (`NMAX`) and the
-/// `u16` chunk column sums (`MAX_CHUNK_BLOCKS`) from overflowing.
+/// `u16` chunk column sums (`MAX_CHUNK_BLOCKS`) from overflowing, rounded down to a multiple
+/// of 4 blocks so that the AVX-512 VNNI kernel (which processes 4 blocks at a time) never
+/// leaves blocks for the generic path in the middle of the data.
 #[inline(always)]
 const fn chunk_size<S: Simd>() -> usize {
   let blocks = NMAX / block_size::<S>();
@@ -59,7 +64,7 @@ const fn chunk_size<S: Simd>() -> usize {
   } else {
     MAX_CHUNK_BLOCKS
   };
-  blocks * block_size::<S>()
+  blocks / 4 * 4 * block_size::<S>()
 }
 
 /// Updates the adler32 state `(a, b)` with `data`.
@@ -89,11 +94,19 @@ pub fn update<S: Simd>(simd: S, a: u16, b: u16, data: &[u8]) -> (u16, u16) {
 /// Updates `(a, b)` with `blocks`, whose length is a multiple of the block size and at most
 /// the chunk size. Does not reduce modulo `MOD`.
 #[inline(always)]
-fn update_blocks<S: Simd>(simd: S, a: &mut u32, b: &mut u32, blocks: &[u8]) {
+fn update_blocks<S: Simd>(simd: S, a: &mut u32, b: &mut u32, mut blocks: &[u8]) {
   let block_size = block_size::<S>();
   debug_assert!(
     blocks.len().is_multiple_of(block_size) && blocks.len() <= chunk_size::<S>()
   );
+
+  // AVX-512 VNNI multiplies and sums the bytes by their positions in a single instruction.
+  // The `Avx512` level always includes `avx512vnni`.
+  #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+  if let Some(avx512) = simd.level().as_avx512() {
+    blocks = x86::update_blocks_avx512_vnni(avx512, a, b, blocks);
+  }
+
   if blocks.is_empty() {
     return;
   }
@@ -144,6 +157,106 @@ fn update_blocks<S: Simd>(simd: S, a: &mut u32, b: &mut u32, blocks: &[u8]) {
     .wrapping_add(t.wrapping_mul(block_size as u32))
     .wrapping_sub(positions.reduce_sum());
   *a += sum_v.reduce_sum();
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86 {
+  #[cfg(target_arch = "x86")]
+  use core::arch::x86::*;
+  #[cfg(target_arch = "x86_64")]
+  use core::arch::x86_64::*;
+  use fearless_simd::{i8x64, prelude::*, u8x64};
+
+  const BLOCK_SIZE: usize = 64;
+  /// Blocks per loop iteration, each with its own `vpdpbusd` accumulator to hide its latency.
+  const UNROLL: usize = 4;
+
+  /// Weight of each byte within a block: the number of times it is added to `b`.
+  const WEIGHTS: [i8; BLOCK_SIZE] = {
+    let mut w = [0; BLOCK_SIZE];
+    let mut i = 0;
+    while i < BLOCK_SIZE {
+      w[i] = (BLOCK_SIZE - i) as i8;
+      i += 1;
+    }
+    w
+  };
+
+  fearless_simd::kernel!(
+    /// Updates `(a, b)` with the longest prefix of `blocks` that is a multiple of
+    /// `UNROLL * BLOCK_SIZE` bytes, and returns the rest. Does not reduce modulo `MOD`;
+    /// `blocks` must be at most `NMAX` bytes.
+    ///
+    /// For `n` blocks `x[k]` with byte sums `S_k`:
+    ///
+    /// ```text
+    /// a' = a + sum_k S_k
+    /// b' = b + 64 n a + 64 sum_k (S_0 + ... + S_{k-1}) + sum_k dot(x[k], WEIGHTS)
+    /// ```
+    #[inline(always)]
+    pub(super) fn update_blocks_avx512_vnni<'a>(
+      avx512: Avx512,
+      a: &mut u32,
+      b: &mut u32,
+      blocks: &'a [u8],
+    ) -> &'a [u8] {
+      let groups = blocks.chunks_exact(UNROLL * BLOCK_SIZE);
+      let rest = groups.remainder();
+      let n = (groups.len() * UNROLL) as u32;
+      if n == 0 {
+        return rest;
+      }
+
+      let weights: __m512i = i8x64::from_slice(avx512, &WEIGHTS).into();
+      let zero = _mm512_setzero_si512();
+      // Byte sums of all previous groups, and the sum of the byte sums preceding each block
+      // (64-bit lanes, from `vpsadbw`).
+      let mut a_v = zero;
+      let mut p_v = zero;
+      // Weighted byte sums (32-bit lanes).
+      let mut b_v = [zero; UNROLL];
+
+      for group in groups {
+        let mut s = [zero; UNROLL];
+        for i in 0..UNROLL {
+          let block = &group[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE];
+          let x: __m512i = u8x64::from_slice(avx512, block).into();
+          s[i] = _mm512_sad_epu8(x, zero);
+          b_v[i] = _mm512_dpbusd_epi32(b_v[i], x, weights);
+        }
+
+        // Block `i` of this group is preceded by `a_v` and by blocks `0..i` of this group.
+        let s01 = _mm512_add_epi64(s[0], s[1]);
+        let s012 = _mm512_add_epi64(s01, s[2]);
+        let preceding = _mm512_add_epi64(_mm512_add_epi64(s[0], s01), s012);
+        p_v = _mm512_add_epi64(
+          p_v,
+          _mm512_add_epi64(_mm512_slli_epi64::<2>(a_v), preceding),
+        );
+        a_v = _mm512_add_epi64(a_v, _mm512_add_epi64(s012, s[3]));
+      }
+
+      let b_v = _mm512_add_epi32(
+        _mm512_add_epi32(b_v[0], b_v[1]),
+        _mm512_add_epi32(b_v[2], b_v[3]),
+      );
+
+      // The true result fits in a `u32`, but intermediate terms may wrap.
+      let p = _mm512_reduce_add_epi64(p_v) as u32;
+      *b = b
+        .wrapping_add(*a * n * BLOCK_SIZE as u32)
+        .wrapping_add(p.wrapping_mul(BLOCK_SIZE as u32))
+        .wrapping_add(_mm512_reduce_add_epi32(b_v) as u32);
+      *a += _mm512_reduce_add_epi64(a_v) as u32;
+
+      rest
+    }
+  );
+
+  const _: () = assert!(
+    UNROLL == 4,
+    "the prefix sums above are written out for 4 blocks"
+  );
 }
 
 #[cfg(test)]
@@ -201,9 +314,11 @@ mod tests {
   const LONG: usize = 10 * 1024;
 
   fn lengths() -> Vec<usize> {
-    let mut lengths = vec![0, 1, 2, 31, 32, 33, 63, 64, 65, 100, 1019, 1024];
+    let mut lengths = vec![
+      0, 1, 2, 31, 32, 33, 63, 64, 65, 100, 255, 256, 257, 383, 1019, 1024,
+    ];
     // Chunk sizes of 16, 32 and 64 byte blocks.
-    for chunk in [257 * 16, 173 * 32, 86 * 64] {
+    for chunk in [256 * 16, 172 * 32, 84 * 64] {
       lengths.extend_from_slice(&[
         chunk - 1,
         chunk,
