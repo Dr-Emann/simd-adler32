@@ -4,10 +4,10 @@
 //!
 //! ## Features
 //!
-//! - No dependencies
+//! - Safe, portable SIMD implementation built on [`fearless_simd`]
 //! - Support `no_std` (with `default-features = false`)
 //! - Runtime CPU feature detection (when `std` enabled)
-//! - Blazing fast performance on as many targets as possible (currently only x86 and x86_64)
+//! - Blazing fast performance on x86, x86_64, aarch64 and wasm32
 //! - Default to scalar implementation when simd not available
 //!
 //! ## Quick start
@@ -38,61 +38,49 @@
 //!
 //! Enables std support, see [CPU Feature Detection](#cpu-feature-detection) for runtime
 //! detection support.
-//! * `nightly`
 //!
-//! Enables nightly features required for avx512 support.
+//! * `nightly` - Deprecated, does nothing.
 //!
-//! * `const-generics` - Enabled by default
+//! All SIMD backends, AVX-512 included, now build on stable Rust.
 //!
-//! Enables const-generics support allowing for user-defined array hashing by value.  See
-//! [`Adler32Hash`] for details.
+//! * `const-generics` - Deprecated, does nothing.
+//!
+//! [`Adler32Hash`] is always implemented for arrays of any size.
 //!
 //! ## Support
 //!
 //! **CPU Features**
 //!
-//! | impl | arch             | feature |
-//! | ---- | ---------------- | ------- |
-//! | ✅   | `x86`, `x86_64`  | avx512  |
-//! | ✅   | `x86`, `x86_64`  | avx2    |
-//! | ✅   | `x86`, `x86_64`  | ssse3   |
-//! | ✅   | `x86`, `x86_64`  | sse2    |
-//! | 🚧   | `arm`, `aarch64` | neon    |
-//! |      | `wasm32`         | simd128 |
+//! | impl | arch             | feature                      |
+//! | ---- | ---------------- | ---------------------------- |
+//! | ✅   | `x86`, `x86_64`  | avx512 (Ice Lake class)      |
+//! | ✅   | `x86`, `x86_64`  | avx2                         |
+//! | ✅   | `x86`, `x86_64`  | sse4.2                       |
+//! | ✅   | `x86`, `x86_64`  | sse2                         |
+//! | ✅   | `aarch64`        | neon                         |
+//! | ✅   | `wasm32`         | simd128 (compile time only)  |
+//! |      | `arm`            | scalar                       |
 //!
-//! **MSRV** `1.36.0`\*\*
+//! A single implementation, generic over [`fearless_simd::Simd`], is compiled for each of
+//! these. It processes one native vector per step (16 bytes on 128-bit levels, 32 on AVX2,
+//! 64 on AVX-512).
 //!
-//! Minimum supported rust version is tested before a new version is published. [**] Feature
-//! `const-generics` needs to disabled to build on rustc versions `<1.51` which can be done
-//! by updating your dependency definition to the following.
+//! **MSRV** `1.89.0`
 //!
 //! ## CPU Feature Detection
-//! simd-adler32 supports both runtime and compile time CPU feature detection using the
-//! `std::is_x86_feature_detected` macro when the `Adler32` struct is instantiated with
-//! the `new` fn.
+//! simd-adler32 supports both runtime and compile time CPU feature detection through
+//! [`fearless_simd::Level`] when the `Adler32` struct is instantiated with the `new` fn.
+//! On x86 and x86_64 with the `std` feature enabled, the CPU is queried at runtime (once,
+//! the result is cached).
 //!
-//! Without `std` feature enabled simd-adler32 falls back to compile time feature detection
-//! using `target-feature` or `target-cpu` flags supplied to rustc. See [https://rust-lang.github.io/packed_simd/perf-guide/target-feature/rustflags.html](https://rust-lang.github.io/packed_simd/perf-guide/target-feature/rustflags.html)
+//! Without the `std` feature, and on other architectures, the level is chosen at compile
+//! time from the `target-feature` or `target-cpu` flags supplied to rustc. See
+//! [https://rust-lang.github.io/packed_simd/perf-guide/target-feature/rustflags.html](https://rust-lang.github.io/packed_simd/perf-guide/target-feature/rustflags.html)
 //! for more information.
 //!
 //! Feature detection tries to use the fastest supported feature first.
 #![cfg_attr(not(feature = "std"), no_std)]
-#![cfg_attr(
-  all(feature = "nightly", any(target_arch = "x86", target_arch = "x86_64")),
-  feature(stdarch_x86_avx512, avx512_target_feature)
-)]
-#![cfg_attr(
-  all(feature = "nightly", target_arch = "arm"),
-  feature(stdarch_arm_neon_intrinsics)
-)]
-#![cfg_attr(
-  all(
-    feature = "nightly",
-    target_arch = "wasm64",
-    target_feature = "simd128"
-  ),
-  feature(simd_wasm64)
-)]
+#![forbid(unsafe_code)]
 
 #[doc(hidden)]
 pub mod hash;
@@ -100,14 +88,14 @@ pub mod hash;
 pub mod imp;
 
 pub use hash::*;
-use imp::{get_imp, Adler32Imp};
+use imp::{get_level, Level};
 
 /// An adler32 hash generator type.
 #[derive(Clone)]
 pub struct Adler32 {
   a: u16,
   b: u16,
-  update: Adler32Imp,
+  level: Level,
 }
 
 impl Adler32 {
@@ -141,13 +129,13 @@ impl Adler32 {
     Self {
       a: checksum as u16,
       b: (checksum >> 16) as u16,
-      update: get_imp(),
+      level: get_level(),
     }
   }
 
   /// Computes hash for supplied data and stores results in internal state.
   pub fn write(&mut self, data: &[u8]) {
-    let (a, b) = (self.update)(self.a, self.b, data);
+    let (a, b) = imp::update(self.level, self.a, self.b, data);
 
     self.a = a;
     self.b = b;
@@ -196,7 +184,7 @@ impl Default for Adler32 {
     Self {
       a: 1,
       b: 0,
-      update: get_imp(),
+      level: get_level(),
     }
   }
 }

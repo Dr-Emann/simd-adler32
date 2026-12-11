@@ -94,7 +94,7 @@ jobs:
 
       - name: Test
         run: |
-          cargo test --lib --target ${{ matrix.target }} ${{ matrix.toolchain == 'nightly' && '--features=nightly' || '' }}
+          cargo test --lib --target ${{ matrix.target }}
 
         env:
           # Enables address sanitization if supported target and nightly.
@@ -149,7 +149,7 @@ jobs:
         run: cargo install cross || true
       - name: Test
         run: |
-          cross test --no-fail-fast --target ${{ matrix.target }} ${{ matrix.toolchain == 'nightly' && '--features=nightly' || '' }}
+          cross test --no-fail-fast --target ${{ matrix.target }}
 
   test-msrv:
     runs-on: ubuntu-latest
@@ -159,10 +159,11 @@ jobs:
         uses: actions-rs/toolchain@v1
         with:
           target: x86_64-unknown-linux-gnu
-          toolchain: 1.36.0 # MSRV
+          toolchain: 1.89.0 # MSRV
+          override: true
       - uses: Swatinem/rust-cache@v1
       - name: Test
-        run: cargo test --target=x86_64-unknown-linux-gnu --no-default-features --features=std
+        run: cargo test --lib --target=x86_64-unknown-linux-gnu
 
   test-no-std:
     runs-on: ubuntu-latest
@@ -195,19 +196,17 @@ jobs:
           rustup toolchain install nightly --component miri
           rustup override set nightly
           cargo miri setup
-      - name: Run scalar tests under miri
-        run: cargo +nightly miri test scalar
-      - name: Run sse2 tests under miri
-        run: cargo +nightly miri test sse2
-      - name: Run ssse3 tests under miri
-        run: cargo +nightly miri test --lib ssse3
+      - name: Run tests under miri (baseline, sse2)
+        run: cargo +nightly miri test --lib
+      - name: Run tests under miri (x86-64-v2, sse4.2)
+        run: cargo +nightly miri test --lib
         env:
           RUSTFLAGS: "-Ctarget-cpu=x86-64-v2"
-      - name: Run avx2 tests under miri
-        run: cargo +nightly miri test --lib avx2
+      - name: Run tests under miri (x86-64-v3, avx2)
+        run: cargo +nightly miri test --lib
         env:
           RUSTFLAGS: "-Ctarget-cpu=x86-64-v3"
-      - name: Run avx512 tests under miri
-        run: cargo +nightly miri test --lib --features=nightly avx512
+      - name: Run tests under miri (icelake-server, avx512)
+        run: cargo +nightly miri test --lib
         env:
-          RUSTFLAGS: "-Ctarget-cpu=x86-64-v4"
+          RUSTFLAGS: "-Ctarget-cpu=icelake-server"

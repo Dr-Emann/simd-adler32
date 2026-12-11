@@ -15,10 +15,10 @@ A SIMD-accelerated Adler-32 hash algorithm implementation.
 
 ## Features
 
-- No dependencies
+- Safe, portable SIMD implementation built on [fearless_simd](https://crates.io/crates/fearless_simd)
 - Support `no_std` (with `default-features = false`)
 - Runtime CPU feature detection (when `std` enabled)
-- Blazing fast performance on as many targets as possible (currently only x86 and x86_64)
+- Blazing fast performance on x86, x86_64, aarch64 and wasm32
 - Default to scalar implementation when simd not available
 
 ## Quick start
@@ -47,27 +47,21 @@ println!("{}", hash);
 
 **CPU Features**
 
-| impl | arch             | feature |
-| ---- | ---------------- | ------- |
-| ✅   | `x86`, `x86_64`  | avx512  |
-| ✅   | `x86`, `x86_64`  | avx2    |
-| ✅   | `x86`, `x86_64`  | ssse3   |
-| ✅   | `x86`, `x86_64`  | sse2    |
-| ✅   | `arm`, `aarch64` | neon    |
-| ✅   | `wasm32`         | simd128 |
+| impl | arch             | feature                      |
+| ---- | ---------------- | ---------------------------- |
+| ✅   | `x86`, `x86_64`  | avx512 (Ice Lake class)      |
+| ✅   | `x86`, `x86_64`  | avx2                         |
+| ✅   | `x86`, `x86_64`  | sse4.2                       |
+| ✅   | `x86`, `x86_64`  | sse2                         |
+| ✅   | `aarch64`        | neon                         |
+| ✅   | `wasm32`         | simd128 (compile time only)  |
+|      | `arm`            | scalar                       |
 
-**MSRV** `1.36.0`\*\*
+A single implementation, generic over `fearless_simd::Simd`, is compiled for each of these.
 
-Minimum supported rust version is tested before a new version is published. [**] Feature
-`const-generics` needs to disabled to build on rustc versions `<1.51` which can be done
-by updating your dependency definition to the following.
+**MSRV** `1.89.0`
 
-> Cargo.toml
-
-```toml
-[dependencies]
-simd-adler32 = { version "*", default-features = false, features = ["std"] }
-```
+Minimum supported rust version is tested before a new version is published.
 
 ## Performance
 
@@ -118,9 +112,10 @@ comparison are [adler](https://crates.io/crates/adler) and
 
 ## Safety
 
-This crate contains a significant amount of `unsafe` code due to the requirement of `unsafe`
-for simd intrinsics. Fuzzing is done on release and debug builds prior to publishing via
-`afl`. Fuzzy tests can be found under [fuzz](/fuzz) the directory.
+This crate contains no `unsafe` code (`#![forbid(unsafe_code)]`): SIMD is accessed through the
+safe APIs of [fearless_simd](https://crates.io/crates/fearless_simd). The SIMD implementation
+is fuzzed against the scalar one for every SIMD level the CPU supports. Fuzz targets can be
+found under the [fuzz](/fuzz) directory.
 
 ## Resources
 
