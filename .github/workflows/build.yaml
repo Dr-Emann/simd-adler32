@@ -196,17 +196,15 @@ jobs:
           rustup toolchain install nightly --component miri
           rustup override set nightly
           cargo miri setup
+      # Only the fast, high-coverage tests: the full suite takes far too long under miri.
+      # AVX-512 is not covered: miri does not implement all the AVX-512 intrinsics used.
       - name: Run tests under miri (baseline, sse2)
-        run: cargo +nightly miri test --lib
+        run: cargo +nightly miri test --lib -- scalar from_checksum wiki
       - name: Run tests under miri (x86-64-v2, sse4.2)
-        run: cargo +nightly miri test --lib
+        run: cargo +nightly miri test --lib -- from_checksum wiki
         env:
           RUSTFLAGS: "-Ctarget-cpu=x86-64-v2"
       - name: Run tests under miri (x86-64-v3, avx2)
-        run: cargo +nightly miri test --lib
+        run: cargo +nightly miri test --lib -- from_checksum wiki
         env:
           RUSTFLAGS: "-Ctarget-cpu=x86-64-v3"
-      - name: Run tests under miri (icelake-server, avx512)
-        run: cargo +nightly miri test --lib
-        env:
-          RUSTFLAGS: "-Ctarget-cpu=icelake-server"
